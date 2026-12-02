@@ -89,6 +89,20 @@ Results observed on the current branch (`449 passed, 7 warnings, Python 3.15.0`)
 
 Every fixture carries `[SYNTHETIC DEMONSTRATION FIXTURE - illustrative, not real-world data]`; it is not presented as real-world financial information.
 
+### Known limitation: live RBI↔IMF corroboration (6.5% real GDP growth, FY2024/25)
+
+The starter dataset's IMF India 2025 Article IV excerpt contains the narrative sentence *"real GDP grew by 6.5 percent in FY2024/25"* (p.10). The RBI Annual Report 2024-25 excerpt contains the same 6.5% figure **only in the appendix table** (p.91), not as an extractable narrative sentence. The heuristic extractor therefore produces the IMF 6.5% fact but no matching RBI narrative fact to pair with, so a live `CORROBORATES` relationship between RBI and IMF cannot be produced from the starter corpus alone.
+
+This is a source-material limitation, not a reasoner defect. The synthetic demonstration pack (`tests/test_synthetic_reasoning_cases.py`) proves the pipeline can produce `CORROBORATES` when two independent narrative sources state the same fact under compatible context. To demonstrate a live RBI↔IMF corroboration, either (a) extend the RBI narrative extraction to capture the table or a nearby narrative claim (a production change requiring separate audit), or (b) add the synthetic fixtures as permanent regression assets and proceed to Phase 5/6 (API/UI/demo video).
+
+### Demo video script (≤3 minutes)
+
+1. **Setup (30s):** Clone repo, `pip install -r requirements.txt`, `python scripts/load_starter_demo.py --db /tmp/demo.db`, launch `FACT_LAYER_DB_PATH=/tmp/demo.db uvicorn app.main:app`.
+2. **Live starter run (45s):** Open `/ui`, show `/health` stats (6 docs, 511 pages, 23 facts, 24 relationships: 20 RECONCILABLE + 4 UNCERTAIN). Click a RECONCILABLE case (GDP vintage 6.4% vs 6.5%) and show evidence, dimensions, reason.
+3. **Synthetic reasoning (45s):** Run `python scripts/validate_demonstrations.py` (or `pytest tests/test_synthetic_reasoning_cases.py -q`). Show CORROBORATES (conf 0.96) and CONTRADICTS (conf 0.85) from synthetic fixtures, clearly labelled illustrative.
+4. **Unseen-PDF (30s):** Run `pytest tests/test_unseen_pdf.py -q`. Show pipeline processing a synthetic non-starter PDF, facts with evidence, `/facts/{id}` retrieval.
+5. **Wrap (30s):** Recap: four outcomes verified, protected artifacts untouched, next milestone (live RBI↔IMF corroboration or Phase 5/6).
+
 ---
 
 ## Architecture

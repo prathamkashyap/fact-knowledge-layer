@@ -170,12 +170,13 @@ def test_demo_loader_end_to_end_smoke(monkeypatch, tmp_path):
         # unique claims; Week 3 Cluster G adds 7 macro-indicator claims
         # (ex-017..ex-020, ex-022..ex-024); Week 4 adds 6 comparative
         # financial-highlights claims (ex-009, ex-010, ex-011, ex-025..ex-027);
-        # Week 5 adds 2 director-appointment claims (ex-014, ex-015)
-        # for 23 total. Relationship cross-products collapse to 24 pairs
-        # (3 baseline + 10 Cluster G + 11 Week 4 p.22 pairs) — the two
-        # singleton appointment claims induce no new pairs.
-        assert stats["total_facts"] == 23
-        assert stats["total_relationships"] == 24
+        # Week 5 adds 2 director-appointment claims (ex-014, ex-015).
+        # The RBI p.23 "GDP at constant prices" narrative claim adds 1 for 24.
+        # Relationships grow to 26 pairs: the new RBI GDP fact pairs with the
+        # IMF 6.5% FY2024/25 claim (CORROBORATES) and with the Economic Survey
+        # 6.4% First Advance Estimate (RECONCILABLE vintage).
+        assert stats["total_facts"] == 24
+        assert stats["total_relationships"] == 26
 
         # Ensure documents > 0 and facts > 0 per acceptance criteria
         assert stats["total_documents"] > 0
@@ -183,27 +184,48 @@ def test_demo_loader_end_to_end_smoke(monkeypatch, tmp_path):
 
         # Facts must have non-empty grounded evidence
         facts = db.get_facts(limit=100)
-        assert len(facts) == 23
+        assert len(facts) == 24
         for f in facts:
             assert f.evidence.text
             assert f.evidence.document_name
             assert f.evidence.page_number > 0
 
-        # Relationships: 20 RECONCILABLE (3 baseline + 3 period-difference
-        # rule-8b pairs + 3 forecast/actual pairs + 11 Week 4 p.22 pairs:
-        # 4 scope-rule and 2 cross-period on the revenue group, 4 scope-rule
-        # and 2 cross-period on the new loss group) and 4 UNCERTAIN
-        # (core/headline series missing period context) — zero CONTRADICTS,
-        # zero CORROBORATES.
+        # The RBI narrative claim is grounded verbatim on p.23.
+        rbi_gdp = [
+            f for f in facts
+            if f.evidence.document_name == "02-rbi-annual-report-2024-25-excerpt.pdf"
+            and "GDP at constant prices" in f.evidence.text
+        ]
+        assert len(rbi_gdp) == 1
+        assert rbi_gdp[0].value == 6.5
+        assert rbi_gdp[0].evidence.page_number == 23
+        assert "GDP at constant prices" in rbi_gdp[0].evidence.text
+        assert "2024-25" in rbi_gdp[0].evidence.text
+
+        # Relationships: 21 RECONCILABLE (the existing 20 plus the new
+        # RBI 6.5% vs Economic Survey 6.4% estimate-vintage pair) and
+        # 4 UNCERTAIN (core/headline series missing period context) plus the
+        # live RBI↔IMF CORROBORATES pair — zero CONTRADICTS.
         rels = db.get_relationships(limit=100)
-        assert len(rels) == 24
+        assert len(rels) == 26
         reconcilable = [r for r in rels if r["relationship"] == "RECONCILABLE"]
         uncertain = [r for r in rels if r["relationship"] == "UNCERTAIN"]
-        assert len(reconcilable) == 20
+        corroborates = [r for r in rels if r["relationship"] == "CORROBORATES"]
+        assert len(reconcilable) == 21
         assert len(uncertain) == 4
+        assert len(corroborates) == 1
         assert [r for r in rels if r["relationship"] == "CONTRADICTS"] == []
-        assert [r for r in rels if r["relationship"] == "CORROBORATES"] == []
-        assert len([r for r in reconcilable if "vintage" in r["reason"].lower()]) == 1
+
+        # Live RBI↔IMF corroboration: same metric, period, and scope.
+        rbi_imf = corroborates[0]
+        assert rbi_imf["fa_subject"] == "India real GDP growth"
+        assert {rbi_imf["fa_doc"], rbi_imf["fb_doc"]} == {
+            "03-imf-india-2025-article-iv-excerpt.pdf",
+            "02-rbi-annual-report-2024-25-excerpt.pdf",
+        }
+        assert {rbi_imf["fa_page"], rbi_imf["fb_page"]} == {10, 23}
+
+        assert len([r for r in reconcilable if "vintage" in r["reason"].lower()]) == 2
         assert len([r for r in reconcilable if "temporal progression" in r["reason"].lower()]) == 1
         # Scope rule (rule 6): 1 baseline revenue pair + 3 new revenue
         # cross-scope pairs + 4 new loss cross-scope pairs.

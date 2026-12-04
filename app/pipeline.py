@@ -73,6 +73,10 @@ def extract_heuristic_facts_from_page(page: PageObject) -> List[Fact]:
         r"((?:[A-Z][\w\s\'']+?)?\s*real\s+GDP\s+(?:grew\s+by|is\s+estimated\s+to\s+grow\s+by)\s+(\d+\.?\d*)\s*(?:per\s*cent|percent|%)\s*(?:in\s+)?(FY\d{2,4}(?:[-/]\d{2,4})?|\b20\d{2}-\d{2}\b)?)",
         # "Real GDP growth moderated to 6.5 per cent in 2024-25"
         r"((?:[A-Z][\w\s\'']+?)?\s*Real\s+GDP\s+growth\s+(?:moderated\s+to|stood\s+at|projected\s+at)\s+(\d+\.?\d*)\s*(?:per\s*cent|percent|%)\s*(?:in\s+)?(FY\d{2,4}(?:[-/]\d{2,4})?|\b20\d{2}-\d{2}\b)?)",
+        # "GDP at constant prices ... (is estimated to have) grown by 6.5 per cent in 2024-25"
+        # Doc-agnostic growth phrasing anchored on the GDP-at-constant-prices
+        # measure rather than a fixed "real GDP" subject.
+        r"((?:GDP|gross\s+domestic\s+product)\s+at\s+constant\s+prices\b[^.]{0,200}?\b(?:grew|grown|grow|increased|increase)\s+by\s+(\d+\.?\d*)\s*(?:per\s*cent|percent|%)\s*(?:in\s+)?(FY\d{2,4}(?:[-/]\d{2,4})?|\b20\d{2}-\d{2}\b))",
     ]
     for pat in gdp_patterns:
         for match in re.finditer(pat, full_clean_text, re.IGNORECASE):
@@ -80,6 +84,12 @@ def extract_heuristic_facts_from_page(page: PageObject) -> List[Fact]:
             val_str = match.group(2)
             period_str = match.group(3) if len(match.groups()) >= 3 else None
             qualifiers = _detect_qualifiers_near_match(full_clean_text, match.start(), match.end())
+            # Preserve forward-looking qualifiers stated in the assertion itself
+            if any(
+                kw in sentence.lower()
+                for kw in ("forecast", "projected", "projection", "expected", "outlook")
+            ) and "forecast" not in qualifiers:
+                qualifiers.append("forecast")
 
             facts.append(Fact(
                 subject="India real GDP growth",

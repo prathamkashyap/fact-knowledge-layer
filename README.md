@@ -32,7 +32,7 @@ python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
 
-# 3. Verify regression test suite (historical Week 5 baseline: 300 passing; 447 at e46f59d; current verified: 456 passing, Python 3.14)
+# 3. Verify regression test suite (historical Week 5 baseline: 300 passing; 447 at e46f59d; current verified: 458 passing, Python 3.14)
 python -m pytest tests/ -q
 
 # 4. Load the bundled starter demo database
@@ -68,7 +68,7 @@ It loads the six starter PDFs into a temporary database outside the repository, 
 
 ### Reasoning demonstrations (live pipeline)
 
-The starter dataset produces **RECONCILABLE** (GDP vintage / scope distinctions) and **UNCERTAIN** (ambiguous reporting period) live from real source material. The two outcomes not present in the starter run — **CORROBORATES** and **CONTRADICTS** — are demonstrated through clearly-labelled synthetic fixtures (`tests/fixture patterns`) routed through the full pipeline, not seeded.
+The starter dataset now produces **CORROBORATES**, **RECONCILABLE** (GDP vintage / scope distinctions), and **UNCERTAIN** (ambiguous reporting period) live from real source material. **CONTRADICTS** is the only outcome not present in the starter run, and it is demonstrated through clearly-labelled synthetic fixtures routed through the full pipeline, not seeded.
 
 Quick verification commands (each uses temporary DB and uploads):
 
@@ -83,29 +83,29 @@ python scripts/validate_demonstrations.py
 python scripts/search_contradictions.py
 ```
 
-Results observed on the current branch (`456 passed, 7 warnings, Python 3.14`):
+Results observed on the current branch (`458 passed, 7 warnings, Python 3.14`):
 
-- **CORROBORATES** — synthetic pair (2 independent sources, value 6.5 % FY2024/25, `conf=0.96`).
+- **CORROBORATES** — live starter pair: RBI Annual Report *"GDP at constant prices ... is estimated to have grown by 6.5 per cent in 2024-25"* (p.23) and IMF Article IV *"real GDP grew by 6.5 percent in FY2024/25"* (p.10), `conf=0.96`. Also covered synthetically (2 independent fixtures, 6.5 % FY2024/25).
 - **CONTRADICTS** — synthetic pair (same metric/period, 6.5 % vs 7.2 %, `conf=0.85`).
-- **RECONCILABLE** — starter-data GDP vintage (Economic Survey 6.4 % First Advance Estimate vs IMF 6.5 %) and scope/standalone-vs-consolidated pairs.
+- **RECONCILABLE** — starter-data GDP vintage (RBI/IMF 6.5 % vs Economic Survey 6.4 % First Advance Estimate) and scope/standalone-vs-consolidated pairs.
 - **UNCERTAIN** — starter-data ambiguous headline-inflation periods.
 - **Unseen-PDF** — `tests/test_unseen_pdf.py` runs a synthetic non-starter PDF through parse → extract → normalize → match → reason → persist → `/documents`, `/facts`, `/facts/{id}`; docs and facts have full evidence.
 
 Every fixture carries `[SYNTHETIC DEMONSTRATION FIXTURE - illustrative, not real-world data]`; it is not presented as real-world financial information, and all current runs exercise the offline deterministic heuristic engine rather than a live external LLM provider.
 
-### Known limitation: live RBI↔IMF corroboration (6.5% real GDP growth, FY2024/25)
+### Live RBI↔IMF corroboration (resolved: 6.5% real GDP growth, FY2024/25)
 
-The bundled IMF India 2025 Article IV excerpt contains the narrative statement *"real GDP grew by 6.5 percent in FY2024/25"* (p.10). The bundled RBI Annual Report 2024-25 excerpt also contains the 6.5% 2024-25 GDP figure—in section II.2.3 as *"GDP at constant prices – is estimated to have grown by 6.5 per cent in 2024-25"* (p.23), in Table II.2.1 (p.24), and in Appendix Table 1 (p.91)—but the current offline fact-extraction pipeline does not yet convert either that narrative phrasing or those table entries into a grounded fact. Consequently, the starter database has no matching RBI fact to compare with the IMF claim, and cannot produce a live RBI–IMF `CORROBORATES` relationship.
+The bundled IMF India 2025 Article IV excerpt states *"real GDP grew by 6.5 percent in FY2024/25"* (p.10). The bundled RBI Annual Report 2024-25 excerpt states the same figure in section II.2.3 as *"GDP at constant prices – is estimated to have grown by 6.5 per cent in 2024-25"* (p.23). The offline extractor originally handled only the `real GDP ... grew by` phrasing, so the RBI claim produced no fact and no pairing was possible.
 
-This is a starter-corpus extraction-coverage and table-to-fact extraction limitation, not a defect in the reasoning engine or an absence in the RBI report. Implementing separately audited table-to-fact or `GDP at constant prices` extraction would allow a source-backed RBI–IMF comparison from the bundled excerpts.
+`extract_heuristic_facts_from_page` now has a generic, document-agnostic pattern for `GDP at constant prices ... (grew|grown|grow|increased) by X per cent in <period>`, with the verbatim sentence as evidence. The RBI fact normalizes to the same subject/predicate/period as the IMF fact (canonical `India` / `gdp_growth`, `FY2024-25`) and the reasoner emits a live `CORROBORATES` (`conf=0.96`) grounded on both pages. Forward-looking wording (`projected`, `forecast`, `expected`, `outlook`) is preserved as a `forecast` qualifier, so a projection is never mistaken for a realized corroboration.
 
-The synthetic demonstration suite already covers `CORROBORATES` and `CONTRADICTS` through the actual application pipeline (`tests/test_synthetic_reasoning_cases.py`). These fixtures are illustrative and should not be presented as real-world financial evidence.
+Table rows (Table II.2.1 p.24 and Appendix Table 1 p.91) still yield no facts; general table-to-fact extraction remains future work and is not needed for this corroboration.
 
 ### Contradiction search over the starter corpus (Case 2)
 
 `scripts/search_contradictions.py` loads the six starter PDFs through the real demo loader into a temporary database, then runs the same candidate matcher and deterministic reasoner the application uses. It groups facts by `canonical_subject`/`canonical_predicate` and inspects `period`, `scope`, `unit`, `qualifiers`, and estimate vintage. It reports any `CONTRADICTS` output plus every same-metric pair whose values differ, along with the exact dimension that explains the difference and the source document + page.
 
-Observed on the current branch (23 facts, 24 candidate pairs): **0 CONTRADICTS**, 20 RECONCILABLE, 4 UNCERTAIN. All 23 differing-value pairs are explained by an explicit dimension, so none is a genuine contradiction:
+Observed on the current branch (24 facts, 26 candidate pairs): **0 CONTRADICTS**, 1 CORROBORATES, 21 RECONCILABLE, 4 UNCERTAIN. All 24 differing-value pairs are explained by an explicit dimension, so none is a genuine contradiction:
 
 - **Estimate vintage** — India real GDP growth 6.5% for FY2024/25 (IMF Article IV p.10) vs 6.4% FY25 First Advance Estimate (Economic Survey p.4).
 - **Reporting scope** — Delhivery revenue and loss standalone vs consolidated figures (Annual Report FY24 p.22).
@@ -118,10 +118,10 @@ The starter corpus therefore contains no genuine contradiction: every differing-
 ### Demo video script (≤3 minutes)
 
 1. **Setup (30s):** Clone repo, `pip install -r requirements.txt`, `python scripts/load_starter_demo.py --db /tmp/demo.db`, launch `FACT_LAYER_DB_PATH=/tmp/demo.db uvicorn app.main:app`.
-2. **Live starter run (45s):** Open `/ui`, show `/health` stats (6 docs, 511 pages, 23 facts, 24 relationships: 20 RECONCILABLE + 4 UNCERTAIN). Click a RECONCILABLE case (Economic Survey 6.4% vs IMF 6.5%) and show evidence, dimensions, and reason.
+2. **Live starter run (45s):** Open `/ui`, show `/health` stats (6 docs, 511 pages, 24 facts, 26 relationships: 1 CORROBORATES + 21 RECONCILABLE + 4 UNCERTAIN). Click the RBI↔IMF corroboration (RBI p.23 vs IMF p.10, both 6.5% FY2024-25) and a RECONCILABLE case (Economic Survey 6.4% vs RBI/IMF 6.5%), showing evidence, dimensions, and reason.
 3. **Synthetic reasoning (45s):** Run `python -m pytest tests/test_synthetic_reasoning_cases.py -q`. Show `CORROBORATES` (`conf=0.96`) and `CONTRADICTS` (`conf=0.85`) from the illustrative synthetic fixtures (noting `python scripts/validate_demonstrations.py` as the combined single-command runner).
 4. **Unseen-PDF (30s):** Run `python -m pytest tests/test_unseen_pdf.py -q`. Show the pipeline processing a synthetic non-starter PDF, facts with grounded evidence, and `/facts/{id}` retrieval.
-5. **Wrap (30s):** Summarize the four verified deterministic reasoning outcomes, clarify the distinction between real starter-data evidence and illustrative synthetic fixtures, and identify improved table-to-fact extraction and live RBI–IMF corroboration as the next engineering milestone.
+5. **Wrap (30s):** Summarize the four verified deterministic reasoning outcomes, note that the RBI↔IMF corroboration is now live from real source material while the contradiction remains illustrative, and identify general table-to-fact extraction as the next engineering milestone.
 
 ---
 
@@ -322,6 +322,7 @@ python -m pytest tests/ -q
 ===================== 452 passed, 7 warnings in 152.19s (upload-hardening at da46edb, Python 3.15.0) =====================
 ===================== 454 passed, 7 warnings in 133.18s (upload-hardening merged onto main, Python 3.14) =====================
 ===================== 456 passed, 7 warnings in 133.70s (contradiction-search on main, Python 3.14) =====================
+===================== 458 passed, 7 warnings in 135.72s (RBI-IMF corroboration, Python 3.14) =====================
 ```
 
 | Test File | Count | Coverage Focus |
@@ -442,7 +443,7 @@ An audit of the **6 remaining `recall_miss` claims** (ex-012/013/014/015/016/021
 | Relationship gold | 30 (24 label + 6 absent) | **30** (unchanged) |
 | Facts (clean run) | 21 | **23** |
 | Relationships (clean run) | 24 (20 RECONCILABLE + 4 UNCERTAIN, 0 CONTRADICTS, 0 CORROBORATES) | **24** (unchanged) |
-| Tests | 282 | **300** (historical Week 5 baseline); 444 (audit at 5f6d2ef); 447 (execution-readiness at e46f59d); 452 (upload-hardening at da46edb); 454 (upload-hardening merged onto main); **456 current** (contradiction-search on main, Python 3.14)
+| Tests | 282 | **300** (historical Week 5 baseline); 444 (audit at 5f6d2ef); 447 (execution-readiness at e46f59d); 452 (upload-hardening at da46edb); 454 (upload-hardening merged onto main); 456 (contradiction-search); **458 current** (RBI-IMF corroboration, Python 3.14)
 | Remaining recall misses | 6 | **4** (ex-012, ex-013, ex-016, ex-021) |
 
 ### Before / After (Week 2)

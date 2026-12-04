@@ -111,6 +111,36 @@ The model only *proposes* facts. Before persistence, `extract_facts_from_page` e
 
 Select a mode with `extraction_mode=` or `LLM_EXTRACTION_MODE=rules|llm|hybrid`. Unset preserves legacy behavior: a provider selects `llm`, otherwise `rules`. Unknown modes, or `llm`/`hybrid` without a provider, fall back to `rules` with a warning. `rules` mode is unchanged from the deterministic baseline. For hybrid confidence, agreement uses the stated `0.99`, LLM-only uses `0.80`, and rules-only keeps the extractor's own confidence; model-reported numbers are clamped but never treated as calibrated.
 
+### Compare all three modes in one command
+
+`scripts/compare_extraction_modes.py` runs `rules`, `llm`, and `hybrid` over one PDF and prints a single summary table (facts, evidence-valid %, rejected candidates, provenance mix, provider calls, time). It works fully offline by default: `--provider-mode offline-mock` seeds a deterministic `MockProvider` with verbatim quotes from the target document, so no API key is needed. Use `--provider-mode env` to exercise a configured provider via `get_provider_from_env()` (it fails cleanly when `LLM_PROVIDER` is unset).
+
+```bash
+# Default bundled RBI excerpt, offline mock provider
+python scripts/compare_extraction_modes.py
+
+# Any PDF, with an explicit deterministic baseline count
+python scripts/compare_extraction_modes.py --pdf path/to/report.pdf --baseline-facts 12
+
+# Real provider from the environment (requires LLM_PROVIDER/LLM_API_KEY/LLM_MODEL)
+python scripts/compare_extraction_modes.py --provider-mode env
+```
+
+Example output (default PDF, offline mock):
+
+```
+Config   Facts Evidence-Valid % Rejected   Provenance Mix Provider Calls   Time (ms)
+------------------------------------------------------------------------------------
+rules        3            100.0        0            3/0/0              0      1382.7
+llm          3            100.0        0            0/3/0             88         1.6
+hybrid       3            100.0        0            0/0/3             88      1540.6
+
+Provenance Mix = rules-only / llm-only / both-agree
+Baseline check: rules facts = 3 (expected 3) — OK
+```
+
+The command copies the PDF into a `TemporaryDirectory`, removes it on exit (unless `--keep-temp`), and exits `0` only when all three modes run with 100% evidence validity and `rules` reproduces the deterministic baseline count (`3` for the bundled default PDF, or `--baseline-facts`). Missing PDFs and unconfigured `env` mode exit `2`; a baseline mismatch exits `1`.
+
 ---
 
 ## Architecture
@@ -310,7 +340,7 @@ Fresh full-suite run during the documentation-cleanup session (Python 3.14.6):
 
 ```bash
 python -m pytest -q
-# 492 passed, 7 warnings in 229.54s (0:03:49)
+# 497 passed, 7 warnings in 209.31s (0:03:29)
 ```
 
 Also verified in that session:
@@ -340,6 +370,7 @@ Selected suites (coverage focus):
 | `tests/test_status_reasoning.py` | Resigned→ceased temporal progression rule. |
 | `tests/test_llm_provider.py` | Offline provider factory, JSON validation, retries/backoff, caching, secret-free logs, comparison, evidence gate. |
 | `tests/test_hybrid_extraction.py` | Mode resolution, fingerprint provenance merging, disagreement retention, gate rejection, safe skips, SQLite persistence. |
+| `tests/test_compare_extraction_modes.py` | Single-command rules/llm/hybrid comparison runner: offline-mock seeding, 100% evidence validity, hybrid provenance merge, temp-dir cleanup, clean failures. |
 | `tests/test_table_regression.py` | Multi-column table layout regression fixtures. |
 
 For the historical test-count progression (300 → 444 → 447 → 452 → 454 → 456 → 458 → 480 → 492) and per-cycle records, see [`docs/CHANGELOG.md`](docs/CHANGELOG.md).

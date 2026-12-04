@@ -10,12 +10,27 @@ from typing import List, Optional, Dict, Any
 from app.models import Fact, Evidence, FactComparison, PreparedComparison
 from app.pdf_parser import parse_pdf_document, PageObject, DocumentIngestionResult
 from app.providers import LLMProvider
-from app.normalizer import normalize_facts, normalize_fact, dedupe_facts
+from app.normalizer import normalize_facts, normalize_fact, dedupe_facts, fact_fingerprint
 from app.matcher import generate_candidate_pairs
 from app.reasoner import reason_all_comparisons
 from app.database import Database
 
 _LOGGER = logging.getLogger(__name__)
+
+# Extraction modes:
+#   rules  — deterministic heuristic extraction only (default when no provider)
+#   llm    — provider extraction only, behind the evidence gate
+#   hybrid — rules + provider on each candidate page, merged by fingerprint
+EXTRACTION_MODES = ("rules", "llm", "hybrid")
+
+# Provenance markers live in ``qualifiers`` (persisted today) and deliberately
+# avoid vintage/forecast trigger keywords so they cannot distort reasoning.
+PROVENANCE_RULE = "provenance: rules"
+PROVENANCE_LLM = "provenance: llm"
+
+# Stated confidence rule — never a model-reported, uncalibrated probability.
+AGREEMENT_CONFIDENCE = 0.99
+LLM_ONLY_CONFIDENCE = 0.80
 
 
 def _extract_entity_from_context(filename: str) -> str:
@@ -490,14 +505,119 @@ def _gate_provider_facts(facts: List[Fact], page: PageObject) -> List[Fact]:
     return accepted
 
 
+def resolve_extraction_mode(
+    extraction_mode: Optional[str] = None,
+    provider: Optional[LLMProvider] = None,
+) -> str:
+    """Resolve the extraction mode safely.
+
+    Order: explicit argument, then ``LLM_EXTRACTION_MODE``, then a backward-
+    compatible default (``llm`` when a provider is supplied, else ``rules``).
+    Unknown modes and provider-requiring modes without a provider fall back to
+    ``rules`` with a warning rather than crashing a document run.
+    """
+    mode = extraction_mode
+    if mode is None:
+        mode = os.environ.get("LLM_EXTRACTION_MODE", "").strip() or None
+    if not mode:
+        return "llm" if provider is not None else "rules"
+
+    mode = str(mode).strip().lower()
+    if mode not in EXTRACTION_MODES:
+        _LOGGER.warning("Unknown extraction mode %r; falling back to rules.", mode)
+        return "rules"
+    if mode in ("llm", "hybrid") and provider is None:
+        _LOGGER.warning("Extraction mode %r requires a provider; falling back to rules.", mode)
+        return "rules"
+    return mode
+
+
+def _attach_evidence_metadata(fact: Fact, page: PageObject) -> None:
+    fact.evidence.document_id = page.document_id
+    fact.evidence.page_number = page.page_number
+    fact.evidence.document_name = page.filename
+
+
+def _append_unique_qualifier(fact: Fact, qualifier: str) -> None:
+    if not qualifier or not qualifier.strip():
+        return
+    existing = {q.strip().lower() for q in fact.qualifiers}
+    if qualifier.strip().lower() not in existing:
+        fact.qualifiers.append(qualifier)
+        existing.add(qualifier.strip().lower())
+
+
+def merge_extraction_sources(
+    rule_facts: List[Fact],
+    llm_facts: List[Fact],
+) -> List[Fact]:
+    """Merge rule and LLM extractions by ``fact_fingerprint``.
+
+    Both inputs are expected to be normalized and to carry document evidence
+    metadata. Agreement (same fingerprint) emits one canonical rule fact with
+    combined ``provenance: rules`` + ``provenance: llm`` qualifiers and the
+    stated agreement confidence. Disagreement keeps every grounded fact with
+    its own source provenance. The caller still runs ``dedupe_facts`` over the
+    merged result so nothing is persisted twice.
+    """
+    groups: Dict[tuple, Dict[str, List[Fact]]] = {}
+    order: List[tuple] = []
+
+    def add(fact: Fact, source: str) -> None:
+        key = fact_fingerprint(fact)
+        if key not in groups:
+            groups[key] = {"rules": [], "llm": []}
+            order.append(key)
+        groups[key][source].append(fact)
+
+    for fact in rule_facts:
+        add(fact, "rules")
+    for fact in llm_facts:
+        add(fact, "llm")
+
+    merged: List[Fact] = []
+    for key in order:
+        group = groups[key]
+        rules = group["rules"]
+        llms = group["llm"]
+
+        if rules and llms:
+            canonical = rules[0]
+            _append_unique_qualifier(canonical, PROVENANCE_RULE)
+            _append_unique_qualifier(canonical, PROVENANCE_LLM)
+            for qualifier in llms[0].qualifiers:
+                _append_unique_qualifier(canonical, qualifier)
+            canonical.confidence = AGREEMENT_CONFIDENCE
+            merged.append(canonical)
+            # Keep extra rule hits so dedupe_facts can fold their evidence.
+            for duplicate in rules[1:]:
+                _append_unique_qualifier(duplicate, PROVENANCE_RULE)
+                merged.append(duplicate)
+        elif rules:
+            for fact in rules:
+                _append_unique_qualifier(fact, PROVENANCE_RULE)
+                merged.append(fact)
+        else:
+            for fact in llms:
+                _append_unique_qualifier(fact, PROVENANCE_LLM)
+                fact.confidence = LLM_ONLY_CONFIDENCE
+                merged.append(fact)
+
+    return merged
+
+
 def extract_facts_from_page(
     provider: Optional[LLMProvider],
     page: PageObject,
     candidate_only: bool = True,
+    extraction_mode: Optional[str] = None,
 ) -> List[Fact]:
     """
-    Extract facts from a single page using the given LLM provider,
-    or deterministic heuristic extraction if provider is None.
+    Extract facts from a single page.
+
+    ``extraction_mode`` is ``rules`` (deterministic only), ``llm`` (provider
+    only, evidence-gated), or ``hybrid`` (both, merged by fingerprint). ``None``
+    preserves legacy behavior: provider present → ``llm``, otherwise ``rules``.
     """
     if candidate_only and not page.score_breakdown.is_candidate:
         return []
@@ -505,18 +625,29 @@ def extract_facts_from_page(
     if not page.raw_text.strip():
         return []
 
-    if provider is not None:
+    mode = resolve_extraction_mode(extraction_mode, provider)
+
+    if mode == "rules":
+        facts = extract_heuristic_facts_from_page(page)
+    elif mode == "llm":
         page_context = f"{page.filename} p.{page.page_number}"
         proposed = provider.extract_facts(text=page.raw_text, page_context=page_context)
         facts = _gate_provider_facts(proposed, page)
     else:
-        facts = extract_heuristic_facts_from_page(page)
+        page_context = f"{page.filename} p.{page.page_number}"
+        rule_facts = extract_heuristic_facts_from_page(page)
+        proposed = provider.extract_facts(text=page.raw_text, page_context=page_context)
+        llm_facts = _gate_provider_facts(proposed, page)
+        for fact in rule_facts + llm_facts:
+            _attach_evidence_metadata(fact, page)
+        return merge_extraction_sources(
+            normalize_facts(rule_facts, context=page.filename),
+            normalize_facts(llm_facts, context=page.filename),
+        )
 
     # Attach document-level evidence metadata
     for fact in facts:
-        fact.evidence.document_id = page.document_id
-        fact.evidence.page_number = page.page_number
-        fact.evidence.document_name = page.filename
+        _attach_evidence_metadata(fact, page)
 
     return facts
 
@@ -525,32 +656,39 @@ def extract_facts_from_document(
     provider: Optional[LLMProvider],
     pdf_path: str,
     candidate_only: bool = True,
+    extraction_mode: Optional[str] = None,
 ) -> List[Fact]:
     """
     Parse a PDF, select candidate pages, and extract facts from each.
     Returns all extracted facts with evidence populated.
     """
     doc = parse_pdf_document(pdf_path)
-    all_facts: List[Fact] = []
-
-    for page in doc.pages:
-        facts = extract_facts_from_page(provider, page, candidate_only=candidate_only)
-        all_facts.extend(facts)
-
-    return all_facts
+    return extract_facts_from_pages(
+        provider,
+        doc.pages,
+        candidate_only=candidate_only,
+        extraction_mode=extraction_mode,
+    )
 
 
 def extract_facts_from_pages(
     provider: Optional[LLMProvider],
     pages: List[PageObject],
     candidate_only: bool = True,
+    extraction_mode: Optional[str] = None,
 ) -> List[Fact]:
     """
     Extract facts from a pre-parsed list of pages.
     """
+    mode = resolve_extraction_mode(extraction_mode, provider)
     all_facts: List[Fact] = []
     for page in pages:
-        facts = extract_facts_from_page(provider, page, candidate_only=candidate_only)
+        facts = extract_facts_from_page(
+            provider,
+            page,
+            candidate_only=candidate_only,
+            extraction_mode=mode,
+        )
         all_facts.extend(facts)
     return all_facts
 
@@ -599,14 +737,24 @@ def process_document_pipeline(
     provider: Optional[LLMProvider] = None,
     db: Optional[Database] = None,
     reasoning_mode: str = "heuristic",
+    extraction_mode: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     Complete end-to-end processing pipeline:
     PDF upload → parse → candidate prioritization → structured extraction →
     normalization → candidate matching → relationship reasoning → persistence.
+
+    ``extraction_mode`` selects ``rules`` (default offline), ``llm``, or
+    ``hybrid``. Unset keeps legacy behavior (provider → llm, else rules).
     """
     doc_result = parse_pdf_document(pdf_path)
-    new_facts = extract_facts_from_pages(provider, doc_result.pages, candidate_only=True)
+    resolved_mode = resolve_extraction_mode(extraction_mode, provider)
+    new_facts = extract_facts_from_pages(
+        provider,
+        doc_result.pages,
+        candidate_only=True,
+        extraction_mode=resolved_mode,
+    )
     normalized_new_facts = normalize_facts(new_facts, context=doc_result.filename)
     # Fold duplicate extraction candidates (same doc, same claim, any page)
     # under one canonical fact before persistence — see dedupe_facts().
@@ -644,5 +792,6 @@ def process_document_pipeline(
         "evidence_rejected_count": len(rejected_facts),
         "comparisons_count": len(comparisons),
         "reasoning_mode": reasoning_mode,
+        "extraction_mode": resolved_mode,
         "processing_time_ms": doc_result.processing_time_ms,
     }

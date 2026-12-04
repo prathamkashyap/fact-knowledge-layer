@@ -409,8 +409,14 @@ def test_parse_comparison():
     assert comp.dimensions.qualifiers == "different"
 
 def test_mock_provider_returns_facts():
-    """Verify MockProvider integration with pipeline."""
-    provider = MockProvider(facts=[RBI_GDP_FACT])
+    """Verify MockProvider integration with pipeline (evidence grounded on page)."""
+    grounded_fact = Fact(
+        subject="India real GDP growth", predicate="growth rate", value=6.5,
+        unit="per cent", period="2024-25",
+        evidence=Evidence(document_id="", page_number=0, text="GDP grew by 6.5 per cent"),
+        confidence=0.95,
+    )
+    provider = MockProvider(facts=[grounded_fact])
     page = PageObject(
         document_id="test", filename="test.pdf", page_number=1,
         raw_text="GDP grew by 6.5 per cent", text_length=25, blocks_count=1,

@@ -14,13 +14,21 @@ Exposes REST API and plain HTML/CSS/JavaScript Fact Explorer UI:
 
 import os
 import shutil
+import logging
 from typing import List, Optional, Dict, Any
 from fastapi import FastAPI, UploadFile, File, HTTPException, Query
 from fastapi.responses import HTMLResponse, JSONResponse
 from app.models import Fact, FactComparison
 from app.database import Database, DEFAULT_DB_PATH
 from app.pipeline import process_document_pipeline
-from app.providers import LLMProvider, MockProvider
+from app.providers import (
+    LLMProvider,
+    MockProvider,
+    ProviderConfigurationError,
+    get_provider_from_env,
+)
+
+_LOGGER = logging.getLogger(__name__)
 
 
 app = FastAPI(
@@ -31,6 +39,24 @@ app = FastAPI(
 
 # Global database instance
 db_instance: Optional[Database] = None
+
+# LLM provider, resolved once from the environment. Unset LLM_PROVIDER keeps the
+# pipeline offline and deterministic (provider is None).
+_default_provider: Optional[LLMProvider] = None
+_default_provider_ready = False
+
+
+def get_default_provider() -> Optional[LLMProvider]:
+    """Return the environment-configured provider, or None for offline mode."""
+    global _default_provider, _default_provider_ready
+    if not _default_provider_ready:
+        try:
+            _default_provider = get_provider_from_env()
+        except ProviderConfigurationError as exc:
+            _LOGGER.warning("LLM provider disabled: %s", exc)
+            _default_provider = None
+        _default_provider_ready = True
+    return _default_provider
 
 # Default upload location. ``FACT_LAYER_UPLOAD_DIR`` overrides it so deployments
 # and smoke checks can keep uploads outside the checkout. The directory is
@@ -114,7 +140,7 @@ async def upload_documents(files: List[UploadFile] = File(...)):
         try:
             res = process_document_pipeline(
                 pdf_path=save_path,
-                provider=None,
+                provider=get_default_provider(),
                 db=db,
                 reasoning_mode="heuristic",
             )

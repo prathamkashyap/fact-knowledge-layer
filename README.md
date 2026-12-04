@@ -32,7 +32,7 @@ python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
 
-# 3. Verify regression test suite (historical Week 5 baseline: 300 passing; 447 at e46f59d; current verified: 454 passing, Python 3.14)
+# 3. Verify regression test suite (historical Week 5 baseline: 300 passing; 447 at e46f59d; current verified: 456 passing, Python 3.14)
 python -m pytest tests/ -q
 
 # 4. Load the bundled starter demo database
@@ -78,9 +78,12 @@ python -m pytest tests/test_demo_loader.py tests/test_synthetic_reasoning_cases.
 
 # Repeatable standalone demonstration (synthetic correlation + contradiction)
 python scripts/validate_demonstrations.py
+
+# Repeatable audit: search the real starter corpus for contradictions
+python scripts/search_contradictions.py
 ```
 
-Results observed on the current branch (`454 passed, 7 warnings, Python 3.14`):
+Results observed on the current branch (`456 passed, 7 warnings, Python 3.14`):
 
 - **CORROBORATES** — synthetic pair (2 independent sources, value 6.5 % FY2024/25, `conf=0.96`).
 - **CONTRADICTS** — synthetic pair (same metric/period, 6.5 % vs 7.2 %, `conf=0.85`).
@@ -97,6 +100,20 @@ The bundled IMF India 2025 Article IV excerpt contains the narrative statement *
 This is a starter-corpus extraction-coverage and table-to-fact extraction limitation, not a defect in the reasoning engine or an absence in the RBI report. Implementing separately audited table-to-fact or `GDP at constant prices` extraction would allow a source-backed RBI–IMF comparison from the bundled excerpts.
 
 The synthetic demonstration suite already covers `CORROBORATES` and `CONTRADICTS` through the actual application pipeline (`tests/test_synthetic_reasoning_cases.py`). These fixtures are illustrative and should not be presented as real-world financial evidence.
+
+### Contradiction search over the starter corpus (Case 2)
+
+`scripts/search_contradictions.py` loads the six starter PDFs through the real demo loader into a temporary database, then runs the same candidate matcher and deterministic reasoner the application uses. It groups facts by `canonical_subject`/`canonical_predicate` and inspects `period`, `scope`, `unit`, `qualifiers`, and estimate vintage. It reports any `CONTRADICTS` output plus every same-metric pair whose values differ, along with the exact dimension that explains the difference and the source document + page.
+
+Observed on the current branch (23 facts, 24 candidate pairs): **0 CONTRADICTS**, 20 RECONCILABLE, 4 UNCERTAIN. All 23 differing-value pairs are explained by an explicit dimension, so none is a genuine contradiction:
+
+- **Estimate vintage** — India real GDP growth 6.5% for FY2024/25 (IMF Article IV p.10) vs 6.4% FY25 First Advance Estimate (Economic Survey p.4).
+- **Reporting scope** — Delhivery revenue and loss standalone vs consolidated figures (Annual Report FY24 p.22).
+- **Reporting period** — Delhivery FY24 vs FY23 figures; India headline inflation across September 2025, March 2025, 2024-25, and FY2026/27.
+- **Ambiguous period / core vs headline series** — India inflation pairs (1.5%, 4.6%, 4.0%, 3.3%) where at least one period is unspecified, leaving them UNCERTAIN.
+- **Role-transition timeline** — Suvir Suren Sujan "resigned from the Board" (p.33) vs "ceased to be a Director" (p.40), both effective 24 August 2023.
+
+The starter corpus therefore contains no genuine contradiction: every differing-value pair is reconciled by period, scope, estimate vintage, or unresolved context, and the reasoner does not misclassify any of them as `CONTRADICTS`. `tests/test_synthetic_reasoning_cases.py` covers `CONTRADICTS` through illustrative synthetic fixtures, and `tests/test_contradiction_search.py` guards this audit helper (period difference → RECONCILABLE; same-period value conflict → CONTRADICTS).
 
 ### Demo video script (≤3 minutes)
 
@@ -304,6 +321,7 @@ python -m pytest tests/ -q
 ===================== 447 passed, 7 warnings in 147.90s (execution-readiness at e46f59d, Python 3.15.0) =====================
 ===================== 452 passed, 7 warnings in 152.19s (upload-hardening at da46edb, Python 3.15.0) =====================
 ===================== 454 passed, 7 warnings in 133.18s (upload-hardening merged onto main, Python 3.14) =====================
+===================== 456 passed, 7 warnings in 133.70s (contradiction-search on main, Python 3.14) =====================
 ```
 
 | Test File | Count | Coverage Focus |
@@ -424,7 +442,7 @@ An audit of the **6 remaining `recall_miss` claims** (ex-012/013/014/015/016/021
 | Relationship gold | 30 (24 label + 6 absent) | **30** (unchanged) |
 | Facts (clean run) | 21 | **23** |
 | Relationships (clean run) | 24 (20 RECONCILABLE + 4 UNCERTAIN, 0 CONTRADICTS, 0 CORROBORATES) | **24** (unchanged) |
-| Tests | 282 | **300** (historical Week 5 baseline); 444 (audit at 5f6d2ef); 447 (execution-readiness at e46f59d); 452 (upload-hardening at da46edb); **454 current** (upload-hardening merged onto main, Python 3.14)
+| Tests | 282 | **300** (historical Week 5 baseline); 444 (audit at 5f6d2ef); 447 (execution-readiness at e46f59d); 452 (upload-hardening at da46edb); 454 (upload-hardening merged onto main); **456 current** (contradiction-search on main, Python 3.14)
 | Remaining recall misses | 6 | **4** (ex-012, ex-013, ex-016, ex-021) |
 
 ### Before / After (Week 2)

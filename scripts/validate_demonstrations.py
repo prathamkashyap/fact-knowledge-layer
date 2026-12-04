@@ -174,11 +174,6 @@ def main() -> int:
             shutil.rmtree(tmp_root, ignore_errors=True)
         except NameError:
             pass  # if setup failed before tmp_root defined
-        # Confirm nothing left in repo
-        repo_dir = Path(__file__).resolve().parent.parent / "tests" / "fixtures" / "synthetic_reasoning"
-        if repo_dir.exists():
-            shutil.rmtree(repo_dir, ignore_errors=True)
-            print("Cleaned leftover fixture directory in repo")
 
 
 if __name__ == "__main__":

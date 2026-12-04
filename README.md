@@ -32,7 +32,7 @@ python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
 
-# 3. Verify regression test suite (historical Week 5 baseline: 300 passing; 447 at e46f59d; current verified: 452 passing at da46edb, Python 3.15.0)
+# 3. Verify regression test suite (historical Week 5 baseline: 300 passing; 447 at e46f59d; current verified: 454 passing, Python 3.14)
 python -m pytest tests/ -q
 
 # 4. Load the bundled starter demo database
@@ -65,6 +65,46 @@ python scripts/smoke_check.py
 ```
 
 It loads the six starter PDFs into a temporary database outside the repository, starts the real FastAPI app on a free local port, checks `/health`, `/`, `/ui`, `/documents`, `/facts`, `/facts/{id}`, `/relationships`, and `/stats`, then uploads one bundled starter PDF through `POST /upload` into a temporary upload directory and confirms it appears in `/documents`. It terminates the server and removes the temporary database and uploads. It requires no API keys, exits non-zero on any failed stage, and leaves evaluation artifacts untouched.
+
+### Reasoning demonstrations (live pipeline)
+
+The starter dataset produces **RECONCILABLE** (GDP vintage / scope distinctions) and **UNCERTAIN** (ambiguous reporting period) live from real source material. The two outcomes not present in the starter run — **CORROBORATES** and **CONTRADICTS** — are demonstrated through clearly-labelled synthetic fixtures (`tests/fixture patterns`) routed through the full pipeline, not seeded.
+
+Quick verification commands (each uses temporary DB and uploads):
+
+```bash
+# All four required cases + live starter results in one suite
+python -m pytest tests/test_demo_loader.py tests/test_synthetic_reasoning_cases.py tests/test_unseen_pdf.py -q --tb=short
+
+# Repeatable standalone demonstration (synthetic correlation + contradiction)
+python scripts/validate_demonstrations.py
+```
+
+Results observed on the current branch (`454 passed, 7 warnings, Python 3.14`):
+
+- **CORROBORATES** — synthetic pair (2 independent sources, value 6.5 % FY2024/25, `conf=0.96`).
+- **CONTRADICTS** — synthetic pair (same metric/period, 6.5 % vs 7.2 %, `conf=0.85`).
+- **RECONCILABLE** — starter-data GDP vintage (Economic Survey 6.4 % First Advance Estimate vs IMF 6.5 %) and scope/standalone-vs-consolidated pairs.
+- **UNCERTAIN** — starter-data ambiguous headline-inflation periods.
+- **Unseen-PDF** — `tests/test_unseen_pdf.py` runs a synthetic non-starter PDF through parse → extract → normalize → match → reason → persist → `/documents`, `/facts`, `/facts/{id}`; docs and facts have full evidence.
+
+Every fixture carries `[SYNTHETIC DEMONSTRATION FIXTURE - illustrative, not real-world data]`; it is not presented as real-world financial information, and all current runs exercise the offline deterministic heuristic engine rather than a live external LLM provider.
+
+### Known limitation: live RBI↔IMF corroboration (6.5% real GDP growth, FY2024/25)
+
+The bundled IMF India 2025 Article IV excerpt contains the narrative statement *"real GDP grew by 6.5 percent in FY2024/25"* (p.10). The bundled RBI Annual Report 2024-25 excerpt also contains the 6.5% 2024-25 GDP figure—in section II.2.3 as *"GDP at constant prices – is estimated to have grown by 6.5 per cent in 2024-25"* (p.23), in Table II.2.1 (p.24), and in Appendix Table 1 (p.91)—but the current offline fact-extraction pipeline does not yet convert either that narrative phrasing or those table entries into a grounded fact. Consequently, the starter database has no matching RBI fact to compare with the IMF claim, and cannot produce a live RBI–IMF `CORROBORATES` relationship.
+
+This is a starter-corpus extraction-coverage and table-to-fact extraction limitation, not a defect in the reasoning engine or an absence in the RBI report. Implementing separately audited table-to-fact or `GDP at constant prices` extraction would allow a source-backed RBI–IMF comparison from the bundled excerpts.
+
+The synthetic demonstration suite already covers `CORROBORATES` and `CONTRADICTS` through the actual application pipeline (`tests/test_synthetic_reasoning_cases.py`). These fixtures are illustrative and should not be presented as real-world financial evidence.
+
+### Demo video script (≤3 minutes)
+
+1. **Setup (30s):** Clone repo, `pip install -r requirements.txt`, `python scripts/load_starter_demo.py --db /tmp/demo.db`, launch `FACT_LAYER_DB_PATH=/tmp/demo.db uvicorn app.main:app`.
+2. **Live starter run (45s):** Open `/ui`, show `/health` stats (6 docs, 511 pages, 23 facts, 24 relationships: 20 RECONCILABLE + 4 UNCERTAIN). Click a RECONCILABLE case (Economic Survey 6.4% vs IMF 6.5%) and show evidence, dimensions, and reason.
+3. **Synthetic reasoning (45s):** Run `python -m pytest tests/test_synthetic_reasoning_cases.py -q`. Show `CORROBORATES` (`conf=0.96`) and `CONTRADICTS` (`conf=0.85`) from the illustrative synthetic fixtures (noting `python scripts/validate_demonstrations.py` as the combined single-command runner).
+4. **Unseen-PDF (30s):** Run `python -m pytest tests/test_unseen_pdf.py -q`. Show the pipeline processing a synthetic non-starter PDF, facts with grounded evidence, and `/facts/{id}` retrieval.
+5. **Wrap (30s):** Summarize the four verified deterministic reasoning outcomes, clarify the distinction between real starter-data evidence and illustrative synthetic fixtures, and identify improved table-to-fact extraction and live RBI–IMF corroboration as the next engineering milestone.
 
 ---
 
@@ -263,6 +303,7 @@ python -m pytest tests/ -q
 ===================== 444 passed, 7 warnings (earlier audit at 5f6d2ef) =====================
 ===================== 447 passed, 7 warnings in 147.90s (execution-readiness at e46f59d, Python 3.15.0) =====================
 ===================== 452 passed, 7 warnings in 152.19s (upload-hardening at da46edb, Python 3.15.0) =====================
+===================== 454 passed, 7 warnings in 133.18s (upload-hardening merged onto main, Python 3.14) =====================
 ```
 
 | Test File | Count | Coverage Focus |
@@ -383,7 +424,7 @@ An audit of the **6 remaining `recall_miss` claims** (ex-012/013/014/015/016/021
 | Relationship gold | 30 (24 label + 6 absent) | **30** (unchanged) |
 | Facts (clean run) | 21 | **23** |
 | Relationships (clean run) | 24 (20 RECONCILABLE + 4 UNCERTAIN, 0 CONTRADICTS, 0 CORROBORATES) | **24** (unchanged) |
-| Tests | 282 | **300** (historical Week 5 baseline); 444 (audit at 5f6d2ef); 447 (execution-readiness at e46f59d); **452 current** (upload-hardening at da46edb, Python 3.15.0)
+| Tests | 282 | **300** (historical Week 5 baseline); 444 (audit at 5f6d2ef); 447 (execution-readiness at e46f59d); 452 (upload-hardening at da46edb); **454 current** (upload-hardening merged onto main, Python 3.14)
 | Remaining recall misses | 6 | **4** (ex-012, ex-013, ex-016, ex-021) |
 
 ### Before / After (Week 2)

@@ -113,8 +113,18 @@ def main() -> int:
             labels = {r.get("relationship") for r in rels}
             assert "RECONCILABLE" in labels, f"Missing RECONCILABLE in starter DB; got {labels}"
             assert "UNCERTAIN" in labels, f"Missing UNCERTAIN in starter DB; got {labels}"
+            assert "CORROBORATES" in labels, f"Missing CORROBORATES in starter DB; got {labels}"
+            rbi_imf = [
+                r for r in rels
+                if r.get("relationship") == "CORROBORATES"
+                and {r.get("fa_doc"), r.get("fb_doc")} == {
+                    "02-rbi-annual-report-2024-25-excerpt.pdf",
+                    "03-imf-india-2025-article-iv-excerpt.pdf",
+                }
+            ]
+            assert len(rbi_imf) == 1, f"Expected one live RBI<->IMF corroboration, got {rbi_imf}"
             starter.close()
-            print("  RECONCILABLE present, UNCERTAIN present")
+            print("  RECONCILABLE, UNCERTAIN, and live RBI<->IMF CORROBORATES present")
 
         # ---------- Stage 3: Unseen-PDF pipeline + API retrieval ----------
         def stage_unseen():
@@ -160,7 +170,7 @@ def main() -> int:
             print("  Unseen-PDF pipeline + API retrieval pass")
 
         ok_synth = _run_stage("Synthetic reasoning", stage_synthetic)
-        ok_starter = _run_stage("Starter-data RECONCILABLE/UNCERTAIN", stage_starter)
+        ok_starter = _run_stage("Starter-data RECONCILABLE/UNCERTAIN/CORROBORATES", stage_starter)
         ok_unseen = _run_stage("Unseen-PDF pipeline + API", stage_unseen)
 
         if ok_synth and ok_starter and ok_unseen:

@@ -32,7 +32,7 @@ python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
 
-# 3. Verify regression test suite (historical Week 5 baseline: 300 passing; 447 at e46f59d; current verified: 458 passing, Python 3.14)
+# 3. Verify regression test suite (historical Week 5 baseline: 300 passing; 447 at e46f59d; current verified: 480 passing, Python 3.14)
 python -m pytest tests/ -q
 
 # 4. Load the bundled starter demo database
@@ -55,6 +55,21 @@ Open **[http://127.0.0.1:8000/ui](http://127.0.0.1:8000/ui)** in your browser. R
 > ```bash
 > uvicorn app.main:app --host 127.0.0.1 --port 8000
 > ```
+
+### Optional OpenAI-compatible LLM provider
+
+The default runtime is offline and deterministic. To route `/upload` extraction and fact comparison through an OpenAI-compatible chat-completions endpoint, export:
+
+```bash
+export LLM_PROVIDER=openai
+export LLM_API_KEY=...                    # never committed or logged
+export LLM_MODEL=gpt-4o-mini              # any compatible model id
+export LLM_BASE_URL=https://api.openai.com/v1   # optional; defaults to OpenAI
+```
+
+Leave `LLM_PROVIDER` unset (or set it to `offline`, `none`, `heuristic`, or `disabled`) to keep the offline heuristic engine. The client requests strict JSON, validates responses with Pydantic, retries transport errors, `429`, `5xx`, and malformed JSON within a bounded backoff budget, and caches successful page extractions by `(page text hash, prompt version, model)` for the process lifetime. The API key is never logged, and a misconfigured provider logs a warning and falls back to offline mode rather than blocking server startup.
+
+The model only *proposes* facts. Before persistence, `extract_facts_from_page` enforces the same evidence gate as the offline path: each fact must be a valid `Fact`, cite the current page (or leave the page unknown), and quote a verbatim substring of that page's raw text; otherwise it is rejected and counted. Normalization, dedupe, and relationship reasoning are unchanged, so enabling a provider cannot bypass grounding. Default tests stay 100% offline via `httpx.MockTransport`; no live API test is required.
 
 ### Verify execution end to end
 
@@ -83,7 +98,7 @@ python scripts/validate_demonstrations.py
 python scripts/search_contradictions.py
 ```
 
-Results observed on the current branch (`458 passed, 7 warnings, Python 3.14`):
+Results observed on the current branch (`480 passed, 7 warnings, Python 3.14`):
 
 - **CORROBORATES** — live starter pair: RBI Annual Report *"GDP at constant prices ... is estimated to have grown by 6.5 per cent in 2024-25"* (p.23) and IMF Article IV *"real GDP grew by 6.5 percent in FY2024/25"* (p.10), `conf=0.96`. Also covered synthetically (2 independent fixtures, 6.5 % FY2024/25).
 - **CONTRADICTS** — synthetic pair (same metric/period, 6.5 % vs 7.2 %, `conf=0.85`).
@@ -165,7 +180,7 @@ PDF Document
 | **Reasoning** | `app/reasoner.py` | Applies strict epistemic rules to dimension diffs to classify relationship type, confidence, and rationale. |
 | **Storage** | `app/database.py` | Thread-safe SQLite persistence for documents, pages, grounded facts, comparisons, and full audit traces. |
 | **Interface** | `app/main.py` | FastAPI application exposing REST endpoints and the responsive, single-page Fact Explorer UI. |
-| **Provider ABC** | `app/providers.py` | Abstract base class `LLMProvider` and deterministic `MockProvider` for test isolation. |
+| **Provider** | `app/providers.py` | `LLMProvider` ABC, deterministic `MockProvider`, and an offline-testable OpenAI-compatible client behind `get_provider_from_env()`. |
 
 ---
 
@@ -323,6 +338,7 @@ python -m pytest tests/ -q
 ===================== 454 passed, 7 warnings in 133.18s (upload-hardening merged onto main, Python 3.14) =====================
 ===================== 456 passed, 7 warnings in 133.70s (contradiction-search on main, Python 3.14) =====================
 ===================== 458 passed, 7 warnings in 135.72s (RBI-IMF corroboration, Python 3.14) =====================
+===================== 480 passed, 7 warnings in 174.57s (OpenAI-compatible provider, Python 3.14) =====================
 ```
 
 | Test File | Count | Coverage Focus |
@@ -342,6 +358,7 @@ python -m pytest tests/ -q
 | `tests/test_evidence_validation.py` | 7 | Verbatim evidence grounding against the cited page before persistence. |
 | `tests/test_scope_extraction.py` | 7 | Standalone/consolidated scope and fiscal-year capture (Week 2 L1). |
 | `tests/test_status_reasoning.py` | 8 | Resigned→ceased temporal progression rule (Week 2 Defect B). |
+| `tests/test_llm_provider.py` | 22 | Offline OpenAI-compatible provider (factory, JSON validation, retries/backoff, caching, secret-free logs, comparison) and the pipeline evidence gate. |
 | `tests/test_table_regression.py` | — | Multi-column table layout regression fixtures. |
 
 ---
@@ -515,7 +532,7 @@ python scripts/evaluate.py --label <name>   # fresh run; appends to history in d
 
 - **Extraction Recall:** 4 hand-verified gold claims in `docs/evaluation/extraction_gold.json` (`recall_miss`) remain unextracted after Week 5 / Recall Cycle 3, each with a fully enumerated blast radius from the corpus-wide audits: textual effective-date extraction (ex-012 — **deferred**: its induced relationship key collides with a must-stay-absent expectation, so the matcher's same-document degenerate-key semantics must be fixed first — this belongs to a future matcher-focused cluster that must be independently audited before implementation), associated-status extraction (ex-013), GDP full-form/footnote extraction (ex-016 — blast radius dedupe-safe, induces 2 source-verified pairs), and EBITDA abbreviated-currency extraction (ex-021 — blast radius exactly 1 hit). (Director-appointment extraction ex-014/015 was closed in Week 5 with 2 claims extracted at precision 1.0000.) Raise recall against the harness without regressing precision from 1.0000 — each cluster ships with source-verified gold first, a named regression, and a complete passing eval, per the Cluster G / Cluster A+B / Director Appointments methodology.
 - **Table Layout Detachment:** improve structured extraction for multi-tier financial tables (remaining known limitation above).
-- **Concrete LLM Provider:** Wire a tested, provider-neutral client (Anthropic Claude, MiMo, or local Ollama) into the existing `LLMProvider` ABC for generalized table extraction. The provider interface exists; no live provider is currently configured or enabled.
+- **Provider-enabled table extraction:** The OpenAI-compatible provider is implemented behind `LLMProvider` with a schema/verbatim-evidence gate, bounded retries, and response caching (see *Optional OpenAI-compatible LLM provider*). Remaining work is provider-prompt evaluation for multi-tier financial tables and a live-model evaluation record, not the provider plumbing itself.
 
 ---
 

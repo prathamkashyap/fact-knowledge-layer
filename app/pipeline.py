@@ -5,6 +5,7 @@ structured fact extraction, normalization, candidate matching, and reasoning.
 
 import re
 import os
+import logging
 from typing import List, Optional, Dict, Any
 from app.models import Fact, Evidence, FactComparison, PreparedComparison
 from app.pdf_parser import parse_pdf_document, PageObject, DocumentIngestionResult
@@ -13,6 +14,8 @@ from app.normalizer import normalize_facts, normalize_fact, dedupe_facts
 from app.matcher import generate_candidate_pairs
 from app.reasoner import reason_all_comparisons
 from app.database import Database
+
+_LOGGER = logging.getLogger(__name__)
 
 
 def _extract_entity_from_context(filename: str) -> str:
@@ -451,6 +454,42 @@ def extract_heuristic_facts_from_page(page: PageObject) -> List[Fact]:
     return facts
 
 
+def _gate_provider_facts(facts: List[Fact], page: PageObject) -> List[Fact]:
+    """Reject provider-proposed facts that are not grounded on this page.
+
+    The model proposes; the pipeline decides. A fact survives only if it is a
+    well-formed ``Fact``, cites this page (or leaves the page number unknown),
+    and quotes a verbatim substring of the page's raw text. Rejections are
+    logged by count, never by model content.
+    """
+    accepted: List[Fact] = []
+    rejected = 0
+    for fact in facts or []:
+        if not isinstance(fact, Fact):
+            rejected += 1
+            continue
+        evidence = fact.evidence
+        if evidence is None or not evidence.text or not evidence.text.strip():
+            rejected += 1
+            continue
+        if evidence.page_number and evidence.page_number != page.page_number:
+            rejected += 1
+            continue
+        if not verify_evidence_on_page(evidence.text, page.raw_text):
+            rejected += 1
+            continue
+        accepted.append(fact)
+
+    if rejected:
+        _LOGGER.warning(
+            "Provider evidence gate rejected %d fact(s) on %s p.%s",
+            rejected,
+            page.filename,
+            page.page_number,
+        )
+    return accepted
+
+
 def extract_facts_from_page(
     provider: Optional[LLMProvider],
     page: PageObject,
@@ -468,7 +507,8 @@ def extract_facts_from_page(
 
     if provider is not None:
         page_context = f"{page.filename} p.{page.page_number}"
-        facts = provider.extract_facts(text=page.raw_text, page_context=page_context)
+        proposed = provider.extract_facts(text=page.raw_text, page_context=page_context)
+        facts = _gate_provider_facts(proposed, page)
     else:
         facts = extract_heuristic_facts_from_page(page)
 
